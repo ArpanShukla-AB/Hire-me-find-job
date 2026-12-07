@@ -10,14 +10,14 @@ from email.utils import getaddresses
 from html.parser import HTMLParser
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile
 from google.auth.exceptions import GoogleAuthError
 from google.oauth2.credentials import Credentials
 from googleapiclient.discovery import build
 from googleapiclient.errors import HttpError
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -54,6 +54,19 @@ class TrackedApplication(BaseModel):
     status: str
     applied_at: datetime
     latest_update: str
+
+
+class MessageCorrection(BaseModel):
+    company: str | None = Field(default=None, max_length=255)
+    role: str | None = Field(default=None, max_length=255)
+    status: Literal["Applied", "Assessment", "Interview", "HR round", "Offer received", "Rejected", "Withdrawn", "No response"] | None = None
+
+
+class MessageCorrectionResponse(BaseModel):
+    id: str
+    company: str | None
+    role: str | None
+    status: str | None
 
 
 class TrackedApplicationsResponse(BaseModel):
@@ -234,17 +247,18 @@ def _save_message(db: Session, google_subject: str, service: Any, message_id: st
             db.delete(existing)
         return False
     company, role, status = _extract_application(subject, sender, snippet)
-    db.merge(GmailMessage(
-        google_subject=google_subject,
-        message_id=message_id,
-        thread_id=str(message.get("threadId", "")),
-        subject=subject,
-        sender=sender,
-        company=company,
-        role=role,
-        status=status,
-        received_at=_received_at(message),
-    ))
+    row = db.get(GmailMessage, (google_subject, message_id))
+    if row is None:
+        row = GmailMessage(google_subject=google_subject, message_id=message_id, thread_id=str(message.get("threadId", "")), subject=subject, sender=sender, company=company, role=role, status=status, received_at=_received_at(message))
+        db.add(row)
+    else:
+        row.thread_id = str(message.get("threadId", ""))
+        row.subject = subject
+        row.sender = sender
+        row.company = company
+        row.role = role
+        row.status = status
+        row.received_at = _received_at(message)
     return True
 
 
@@ -292,7 +306,7 @@ def _google_failure(error: Exception) -> HTTPException:
 
 
 def _tracked_message_count(db: Session, google_subject: str) -> int:
-    rows = db.scalars(select(GmailMessage).where(GmailMessage.google_subject == google_subject)).all()
+    rows = db.scalars(select(GmailMessage).where(GmailMessage.google_subject == google_subject, GmailMessage.excluded_at.is_(None))).all()
     return sum(bool(row.status and _is_job_related(row.subject, row.sender, known_status=row.status)) for row in rows)
 
 
@@ -386,7 +400,7 @@ async def send_follow_up(
 ) -> FollowUpResponse:
     google_subject = _subject(request)
     row = db.get(GmailMessage, (google_subject, message_id))
-    if not row or not row.status or not _is_job_related(row.subject, row.sender, known_status=row.status):
+    if not row or row.excluded_at or not row.status or not _is_job_related(row.subject, row.sender, known_status=row.status):
         raise HTTPException(status_code=404, detail="This job message is no longer available in your tracker.")
     connection = db.get(GmailConnection, google_subject)
     if not connection:
@@ -469,14 +483,16 @@ def list_job_messages(request: Request, db: Session = Depends(get_db)) -> GmailM
     google_subject = _subject(request)
     rows = db.scalars(
         select(GmailMessage)
-        .where(GmailMessage.google_subject == google_subject, GmailMessage.status.is_not(None))
+        .where(GmailMessage.google_subject == google_subject, GmailMessage.status.is_not(None), GmailMessage.excluded_at.is_(None))
         .order_by(GmailMessage.received_at.desc())
         .limit(100)
     ).all()
     messages = [
         GmailMessageSummary(
             id=row.message_id, subject=row.subject, sender=row.sender, received_at=row.received_at,
-            snippet="", company=row.company, role=row.role, status=row.status,
+            snippet="", company=row.company_override if row.company_override is not None else row.company,
+            role=row.role_override if row.role_override is not None else row.role,
+            status=row.status_override if row.status_override is not None else row.status,
         )
         for row in rows if _is_job_related(row.subject, row.sender, known_status=row.status)
     ]
@@ -487,7 +503,7 @@ def list_job_messages(request: Request, db: Session = Depends(get_db)) -> GmailM
 def read_job_message(message_id: str, request: Request, db: Session = Depends(get_db)) -> GmailMessageDetail:
     google_subject = _subject(request)
     row = db.get(GmailMessage, (google_subject, message_id))
-    if not row or not row.status or not _is_job_related(row.subject, row.sender, known_status=row.status):
+    if not row or row.excluded_at or not row.status or not _is_job_related(row.subject, row.sender, known_status=row.status):
         raise HTTPException(status_code=404, detail="This job message is no longer available in your tracker.")
     connection = db.get(GmailConnection, google_subject)
     if not connection:
@@ -500,9 +516,39 @@ def read_job_message(message_id: str, request: Request, db: Session = Depends(ge
     payload = message.get("payload", {})
     return GmailMessageDetail(
         id=row.message_id, subject=row.subject, sender=row.sender, received_at=row.received_at,
-        snippet=str(message.get("snippet", ""))[:1000], company=row.company, role=row.role,
-        status=row.status, body=_message_body(payload),
+        snippet=str(message.get("snippet", ""))[:1000],
+        company=row.company_override if row.company_override is not None else row.company,
+        role=row.role_override if row.role_override is not None else row.role,
+        status=row.status_override if row.status_override is not None else row.status, body=_message_body(payload),
     )
+
+
+@router.patch("/messages/{message_id}/correction", response_model=MessageCorrectionResponse)
+def correct_job_message(message_id: str, correction: MessageCorrection, request: Request, db: Session = Depends(get_db)) -> MessageCorrectionResponse:
+    google_subject = _subject(request)
+    row = db.get(GmailMessage, (google_subject, message_id))
+    if not row or row.excluded_at or not row.status:
+        raise HTTPException(status_code=404, detail="This job message is no longer available in your tracker.")
+    row.company_override = correction.company.strip()[:255] if correction.company and correction.company.strip() else None
+    row.role_override = correction.role.strip()[:255] if correction.role and correction.role.strip() else None
+    row.status_override = correction.status
+    db.commit()
+    return MessageCorrectionResponse(
+        id=row.message_id,
+        company=row.company_override if row.company_override is not None else row.company,
+        role=row.role_override if row.role_override is not None else row.role,
+        status=row.status_override if row.status_override is not None else row.status,
+    )
+
+
+@router.post("/messages/{message_id}/exclude", status_code=204)
+def exclude_job_message(message_id: str, request: Request, db: Session = Depends(get_db)) -> None:
+    google_subject = _subject(request)
+    row = db.get(GmailMessage, (google_subject, message_id))
+    if not row or row.excluded_at:
+        raise HTTPException(status_code=404, detail="This job message is no longer available in your tracker.")
+    row.excluded_at = datetime.now(timezone.utc)
+    db.commit()
 
 
 @router.get("/applications", response_model=TrackedApplicationsResponse)
@@ -510,24 +556,25 @@ def tracked_applications(request: Request, db: Session = Depends(get_db)) -> Tra
     google_subject = _subject(request)
     rows = db.scalars(
         select(GmailMessage)
-        .where(GmailMessage.google_subject == google_subject, GmailMessage.status.is_not(None))
+        .where(GmailMessage.google_subject == google_subject, GmailMessage.status.is_not(None), GmailMessage.excluded_at.is_(None))
         .order_by(GmailMessage.received_at.desc())
     ).all()
     # Keep the latest signal per company and role, with stable IDs for React.
     grouped: dict[tuple[str, str], TrackedApplication] = {}
     for row in rows:
-        company = row.company or "Company not identified"
-        role = row.role or "Role not identified"
+        company = row.company_override if row.company_override is not None else row.company or "Company not identified"
+        role = row.role_override if row.role_override is not None else row.role or "Role not identified"
+        status = row.status_override if row.status_override is not None else row.status
         identity = role.casefold() if role != "Role not identified" else (row.thread_id or row.message_id)
         key = (company.casefold(), identity.casefold())
         existing = grouped.get(key)
         if existing:
-            if row.status == "Applied" and row.received_at < existing.applied_at:
+            if status == "Applied" and row.received_at < existing.applied_at:
                 existing.applied_at = row.received_at
             continue
         grouped[key] = TrackedApplication(
-            id=f"{row.company}:{identity}", company=company,
-            role=role, status=row.status or "Applied",
+            id=f"{company}:{identity}", company=company,
+            role=role, status=status or "Applied",
             applied_at=row.received_at, latest_update=row.subject,
         )
     return TrackedApplicationsResponse(applications=list(grouped.values()))

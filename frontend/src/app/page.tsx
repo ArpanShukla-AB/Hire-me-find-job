@@ -60,6 +60,7 @@ type ApplicationStatus =
   | "HR round"
   | "Offer received"
   | "Rejected"
+  | "Withdrawn"
   | "No response";
 
 type Application = {
@@ -187,6 +188,7 @@ export default function Home() {
   const [openedMessage, setOpenedMessage] = useState<GmailMessageDetail | null>(null);
   const [mailLoading, setMailLoading] = useState(false);
   const [mailError, setMailError] = useState("");
+  const [mailActionBusy, setMailActionBusy] = useState(false);
   const [followUpMessage, setFollowUpMessage] = useState<GmailMessageSummary | null>(null);
   const [followUpPrompt, setFollowUpPrompt] = useState("");
   const [followUpResume, setFollowUpResume] = useState<File | null>(null);
@@ -317,6 +319,46 @@ export default function Home() {
       setMailError(error instanceof Error ? error.message : "This email could not be opened.");
     } finally {
       setMailLoading(false);
+    }
+  }
+
+  async function saveMessageCorrection(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!openedMessage) return;
+    setMailActionBusy(true);
+    setMailError("");
+    try {
+      const response = await fetch(`${apiBaseUrl}/api/v1/gmail/messages/${encodeURIComponent(openedMessage.id)}/correction`, {
+        method: "PATCH", credentials: "include", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ company: openedMessage.company, role: openedMessage.role, status: openedMessage.status }),
+      });
+      const result = await response.json() as GmailMessageSummary & { detail?: string };
+      if (!response.ok) throw new Error(result.detail || "The correction could not be saved.");
+      setOpenedMessage({ ...openedMessage, company: result.company, role: result.role, status: result.status as ApplicationStatus });
+      await Promise.all([loadGmailMessages(), loadTrackedApplications()]);
+    } catch (error) {
+      setMailError(error instanceof Error ? error.message : "The correction could not be saved.");
+    } finally {
+      setMailActionBusy(false);
+    }
+  }
+
+  async function excludeOpenedMessage() {
+    if (!openedMessage || !window.confirm("Exclude this email from your job tracking?")) return;
+    setMailActionBusy(true);
+    setMailError("");
+    try {
+      const response = await fetch(`${apiBaseUrl}/api/v1/gmail/messages/${encodeURIComponent(openedMessage.id)}/exclude`, { method: "POST", credentials: "include" });
+      const result = await response.json().catch(() => ({})) as { detail?: string };
+      if (!response.ok) throw new Error(result.detail || "This email could not be excluded.");
+      setGmailMessages((messages) => messages.filter((item) => item.id !== openedMessage.id));
+      setOpenedMessage(null);
+      setDialog(null);
+      await loadTrackedApplications();
+    } catch (error) {
+      setMailError(error instanceof Error ? error.message : "This email could not be excluded.");
+    } finally {
+      setMailActionBusy(false);
     }
   }
 
@@ -605,6 +647,18 @@ export default function Home() {
           {mailLoading && <p className="dialog-description">Loading message…</p>}
           {mailError && <div className="integration-error" role="alert">{mailError}</div>}
           {!mailLoading && !mailError && <pre className="mail-reader">{openedMessage?.body}</pre>}
+          {openedMessage && <form className="follow-up-form" onSubmit={(event) => void saveMessageCorrection(event)}>
+            <strong>Correct this detection</strong>
+            <label htmlFor="correction-company">Company</label>
+            <Input id="correction-company" maxLength={255} value={openedMessage.company || ""} onChange={(event) => setOpenedMessage({ ...openedMessage, company: event.target.value || null })} />
+            <label htmlFor="correction-role">Role</label>
+            <Input id="correction-role" maxLength={255} value={openedMessage.role || ""} onChange={(event) => setOpenedMessage({ ...openedMessage, role: event.target.value || null })} />
+            <label htmlFor="correction-status">Status</label>
+            <select id="correction-status" value={openedMessage.status || "Applied"} onChange={(event) => setOpenedMessage({ ...openedMessage, status: event.target.value as ApplicationStatus })}>
+              {["Applied", "Assessment", "Interview", "HR round", "Offer received", "Rejected", "Withdrawn", "No response"].map((status) => <option key={status} value={status}>{status}</option>)}
+            </select>
+            <div className="mail-correction-actions"><Button type="submit" variant="outline" disabled={mailActionBusy}>{mailActionBusy ? "Saving…" : "Save correction"}</Button><Button type="button" variant="outline" disabled={mailActionBusy} onClick={() => void excludeOpenedMessage()}>Exclude email</Button></div>
+          </form>}
           <DialogFooter><Button variant="outline" onClick={() => { setDialog(null); setOpenedMessage(null); }}>Close</Button><Button className="primary-action" onClick={() => openedMessage && startFollowUp(openedMessage)}>Follow up</Button></DialogFooter>
         </DialogContent>
       </Dialog>

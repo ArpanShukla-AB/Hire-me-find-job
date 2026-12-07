@@ -4,9 +4,9 @@ JobPilot AI is a single workspace for automatically tracking a user's job search
 
 ## Current status
 
-The project includes a responsive Next.js dashboard and a Google OAuth flow for read-only Gmail access. After connection, the dashboard starts an initial scan of up to 60 days of relevant mail and uses Gmail history for updates on later dashboard visits. It classifies likely application messages from their headers and Gmail snippets, then persists only message metadata and extracted company, role, and status fields. It does not persist message bodies or unrelated messages. Extracted roles are heuristic and can be incomplete when an email does not identify the company or position clearly.
+The project includes a responsive Next.js dashboard and a Google OAuth flow for Gmail. After connection, the dashboard starts an initial scan of up to 60 days of relevant mail and uses Gmail history for updates on later dashboard visits. It classifies likely application messages from their headers and Gmail snippets, then persists only message metadata and extracted company, role, and status fields. Users can correct those fields or exclude a message. Message bodies are fetched only when opened and are not persisted. Extracted roles are heuristic and can be incomplete when an email does not identify the company or position clearly.
 
-The intended normal workflow needs no manual application feeding: after the user connects Gmail through Google OAuth, JobPilot imports up to the last 60 days of relevant mail and checks Gmail history when the dashboard opens. A scheduled background sync is still on the roadmap. The product must never ask for or store a Gmail password. AI follow-up drafts require the user's permission and remain unsent for review.
+The intended normal workflow needs no manual application feeding: after the user connects Gmail through Google OAuth, JobPilot imports up to the last 60 days of relevant mail and checks Gmail history when the dashboard opens. A scheduled background sync is still on the roadmap. The product must never ask for or store a Gmail password. The existing follow-up flow still sends email and must be replaced with consent-gated, unsent drafts before it meets the approved product direction.
 
 ### Roadmap
 
@@ -19,7 +19,7 @@ The intended normal workflow needs no manual application feeding: after the user
 - [x] Add an automatic 60-day first Gmail sync and incremental history sync, storing only relevant message metadata.
 - [ ] Run incremental sync in a background worker.
 - [x] Classify likely application messages into deduplicated, persistent company/role/status records without manual feeding.
-- [ ] Add user correction and exclusion controls for extracted records.
+- [x] Add user correction and exclusion controls for Gmail-derived messages.
 - [ ] Add permission-gated AI drafts for user-selected conversations; save drafts only and leave sending to the user.
 - [ ] Add supported, user-authorized job-portal status connectors with source and last-checked details.
 - [ ] Add opt-in WhatsApp tracking and reminders through signed n8n workflows.
@@ -61,7 +61,7 @@ The API health route is `http://localhost:8000/api/v1/health`; interactive docs 
 
 ## Configuration and privacy
 
-Copy `.env.example` to `.env` and supply credentials only when implementing the corresponding server-side integration. Set `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `GOOGLE_REDIRECT_URI`, and a high-entropy `APP_SECRET_KEY` to enable the current Google OAuth connection. Register the redirect URI in Google Cloud and set `NEXT_PUBLIC_API_BASE_URL` in `frontend/.env.local` if the API is not at `http://localhost:8000`. Never commit `.env` or expose provider keys in frontend code. Gmail access uses Google OAuth with read-only permission; Gmail password collection is prohibited. The current connection does not import messages yet. AI draft creation requires consent for the selected conversation; drafts are not sent automatically. WhatsApp is opt-in, and payment confirmation must come from verified server-side webhooks.
+Copy `.env.example` to `.env` and supply credentials only when implementing the corresponding server-side integration. Set `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `GOOGLE_REDIRECT_URI`, and a high-entropy `APP_SECRET_KEY` to enable the current Google OAuth connection. Register the redirect URI in Google Cloud and set `NEXT_PUBLIC_API_BASE_URL` in `frontend/.env.local` if the API is not at `http://localhost:8000`. Never commit `.env` or expose provider keys in frontend code. Gmail access uses Google OAuth; Gmail password collection is prohibited. AI draft creation requires consent for the selected conversation; drafts are not sent automatically. WhatsApp is opt-in, and payment confirmation must come from verified server-side webhooks.
 
 ### Local Google OAuth setup
 
@@ -69,9 +69,9 @@ Copy `.env.example` to `.env` and supply credentials only when implementing the 
 2. Add this exact authorized redirect URI to that client: `http://localhost:8000/api/v1/auth/google/callback`. Add your Google account as a test user while the consent screen is in testing.
 3. Put the client ID and secret in the root `.env` as `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET`. Generate a high-entropy `APP_SECRET_KEY`, for example with `python -c 'import secrets; print(secrets.token_urlsafe(48))'`. Keep these values private.
 4. Start PostgreSQL, confirm `DATABASE_URL` points to it, and apply the schema from the repository root: `alembic -c backend/alembic.ini upgrade head`.
-5. Start the FastAPI backend and Next.js frontend, then choose **Connect Gmail** and approve the read-only request in Google's consent screen. Copy `frontend/.env.example` to `frontend/.env.local` only if the API runs at a different origin; update `CORS_ORIGINS` in the backend `.env` to include the frontend origin too.
+5. Start the FastAPI backend and Next.js frontend, then choose **Connect Gmail** and review and approve the Gmail permissions shown in Google's consent screen. Copy `frontend/.env.example` to `frontend/.env.local` only if the API runs at a different origin; update `CORS_ORIGINS` in the backend `.env` to include the frontend origin too.
 
-The OAuth redirect must match exactly. The app requests `openid`, `email`, and `gmail.readonly`; it does not request compose or send access. Gmail read scopes are sensitive/restricted and can require Google verification before general release. Read Google's [web server OAuth guide](https://developers.google.com/identity/protocols/oauth2/web-server) and [Gmail scope guide](https://developers.google.com/workspace/gmail/api/auth/scopes). OAuth currently links and stores the account only; email import and application tracking are a later step.
+The OAuth redirect must match exactly. Gmail read scopes are sensitive/restricted and can require Google verification before general release. Read Google's [web server OAuth guide](https://developers.google.com/identity/protocols/oauth2/web-server) and [Gmail scope guide](https://developers.google.com/workspace/gmail/api/auth/scopes). Apply new Alembic migrations before using updated Gmail tracking features.
 
 ## Project layout
 

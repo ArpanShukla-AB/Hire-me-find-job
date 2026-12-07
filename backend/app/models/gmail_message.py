@@ -21,6 +21,10 @@ class GmailMessage(Base):
     company: Mapped[str | None] = mapped_column(String(255), nullable=True, index=True)
     role: Mapped[str | None] = mapped_column(String(255), nullable=True)
     status: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    company_override: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    role_override: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    status_override: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    excluded_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     received_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, index=True)
     imported_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False

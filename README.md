@@ -26,6 +26,7 @@ The intended normal workflow needs no manual application feeding: after the user
 - [ ] Add opt-in WhatsApp tracking and reminders through signed n8n workflows.
 - [ ] Add persistent analytics, email intelligence, and the data-grounded career assistant.
 - [ ] Add Stripe and Razorpay checkout with server-verified, idempotent payment webhooks.
+- [x] Update Next.js and frontend dependencies to resolve the December 2026 npm audit findings.
 - [ ] Complete accessibility, responsive, security, and integration checks; document deployment.
 
 ## Requirements

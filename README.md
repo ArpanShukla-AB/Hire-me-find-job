@@ -4,6 +4,9 @@ JobPilot AI is a single workspace for automatically tracking a user's job search
 
 ## Current status
 
+
+
+
 The project includes a responsive Next.js dashboard and a Google OAuth flow for Gmail. After connection, the dashboard starts an initial scan of up to 60 days of relevant mail and uses Gmail history for updates on later dashboard visits. It classifies likely application messages from their headers and Gmail snippets, then persists only message metadata and extracted company, role, and status fields. Users can correct those fields or exclude a message. Message bodies are fetched only when opened and are not persisted. Extracted roles are heuristic and can be incomplete when an email does not identify the company or position clearly.
 
 The intended normal workflow needs no manual application feeding: after the user connects Gmail through Google OAuth, JobPilot imports up to the last 60 days of relevant mail and checks Gmail history when the dashboard opens. A scheduled background sync is still on the roadmap. The product must never ask for or store a Gmail password. For eligible recent application messages, users can consent to AI drafting, edit the result, and copy it for review. JobPilot does not send email or create Gmail drafts.

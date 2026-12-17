@@ -191,7 +191,8 @@ export default function Home() {
   const [mailActionBusy, setMailActionBusy] = useState(false);
   const [followUpMessage, setFollowUpMessage] = useState<GmailMessageSummary | null>(null);
   const [followUpPrompt, setFollowUpPrompt] = useState("");
-  const [followUpResume, setFollowUpResume] = useState<File | null>(null);
+  const [followUpConsent, setFollowUpConsent] = useState(false);
+  const [followUpDraft, setFollowUpDraft] = useState<{ recipient: string; subject: string; generated_body: string } | null>(null);
   const [followUpBusy, setFollowUpBusy] = useState(false);
   const [followUpError, setFollowUpError] = useState("");
   const [followUpSuccess, setFollowUpSuccess] = useState("");
@@ -365,7 +366,8 @@ export default function Home() {
   function startFollowUp(message: GmailMessageSummary) {
     setFollowUpMessage(message);
     setFollowUpPrompt("");
-    setFollowUpResume(null);
+    setFollowUpConsent(false);
+    setFollowUpDraft(null);
     setFollowUpError("");
     setFollowUpSuccess("");
     setDialog("follow-up");
@@ -378,18 +380,16 @@ export default function Home() {
     setFollowUpError("");
     setFollowUpSuccess("");
     try {
-      const form = new FormData();
-      form.set("prompt", followUpPrompt);
-      if (followUpResume) form.set("resume", followUpResume);
       const response = await fetch(`${apiBaseUrl}/api/v1/gmail/messages/${encodeURIComponent(followUpMessage.id)}/follow-up`, {
-        method: "POST", credentials: "include", body: form,
+        method: "POST", credentials: "include", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ prompt: followUpPrompt, consent: followUpConsent }),
       });
-      const result = await response.json() as { detail?: string; recipient?: string };
-      if (!response.ok) throw new Error(result.detail || "The follow-up could not be sent.");
-      setFollowUpSuccess(`Follow-up sent to ${result.recipient || "the recipient"}.`);
-      window.setTimeout(() => setDialog((current) => current === "follow-up" ? null : current), 1700);
+      const result = await response.json() as { detail?: string; recipient: string; subject: string; generated_body: string };
+      if (!response.ok) throw new Error(result.detail || "The draft could not be generated.");
+      setFollowUpDraft(result);
+      setFollowUpSuccess("Draft ready for review. Nothing was sent.");
     } catch (error) {
-      setFollowUpError(error instanceof Error ? error.message : "The follow-up could not be sent.");
+      setFollowUpError(error instanceof Error ? error.message : "The draft could not be generated.");
     } finally {
       setFollowUpBusy(false);
     }
@@ -667,15 +667,28 @@ export default function Home() {
         <DialogContent className="app-dialog follow-up-dialog">
           <DialogHeader><div className="dialog-hero-icon"><Send size={20} /></div><DialogTitle>Follow up by email</DialogTitle><DialogDescription>Replying to {followUpMessage?.company || followUpMessage?.sender} · {followUpMessage?.subject}</DialogDescription></DialogHeader>
           <form className="follow-up-form" onSubmit={(event) => void submitFollowUp(event)}>
-            <label htmlFor="follow-up-prompt">What would you like to ask?</label>
-            <textarea id="follow-up-prompt" required minLength={3} maxLength={4000} value={followUpPrompt} onChange={(event) => setFollowUpPrompt(event.target.value)} placeholder="For example: Ask whether there is an update on my application and reiterate my interest in the role." />
-            <label htmlFor="follow-up-resume">Attach a résumé (optional)</label>
-            <input id="follow-up-resume" type="file" accept=".pdf,.docx,.txt,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document,text/plain" onChange={(event) => setFollowUpResume(event.target.files?.[0] || null)} />
-            {followUpResume && <span className="resume-picked">Attached: {followUpResume.name}<button type="button" onClick={() => setFollowUpResume(null)}>Remove</button></span>}
-            <p className="follow-up-disclosure">Submitting asks AI to write a concise reply using this email and your request, then sends it in the same Gmail thread. The résumé, if selected, will be attached.</p>
+            {!followUpDraft && <>
+              <label htmlFor="follow-up-prompt">What would you like to ask?</label>
+              <textarea id="follow-up-prompt" required minLength={3} maxLength={4000} value={followUpPrompt} onChange={(event) => setFollowUpPrompt(event.target.value)} placeholder="For example: Ask whether there is an update on my application and reiterate my interest in the role." />
+            </>}
+            {!followUpDraft && <>
+              <label><input type="checkbox" checked={followUpConsent} onChange={(event) => setFollowUpConsent(event.target.checked)} /> I consent to sending this selected email and my request to the AI provider for drafting.</label>
+              <p className="follow-up-disclosure">The draft stays in this workspace for review. JobPilot will not send an email.</p>
+            </>}
+            {followUpDraft && <>
+              <p className="follow-up-disclosure">To: {followUpDraft.recipient} · {followUpDraft.subject}</p>
+              <label htmlFor="follow-up-draft">Edit your draft</label>
+              <textarea id="follow-up-draft" value={followUpDraft.generated_body} onChange={(event) => setFollowUpDraft({ ...followUpDraft, generated_body: event.target.value })} />
+            </>}
             {followUpError && <div className="integration-error" role="alert">{followUpError}</div>}
             {followUpSuccess && <div className="integration-success" role="status">{followUpSuccess}</div>}
-            <DialogFooter><Button type="button" variant="outline" disabled={followUpBusy} onClick={() => setDialog(null)}>Cancel</Button><Button type="submit" className="primary-action" disabled={followUpBusy || !followUpPrompt.trim()}>{followUpBusy ? "Writing and sending…" : "Generate & send"}</Button></DialogFooter>
+            <DialogFooter><Button type="button" variant="outline" disabled={followUpBusy} onClick={() => setDialog(null)}>Close</Button>
+              {followUpDraft ? <Button type="button" className="primary-action" onClick={async () => {
+                try { await navigator.clipboard.writeText(followUpDraft.generated_body); setFollowUpSuccess("Draft copied."); }
+                catch { setFollowUpError("Copy failed. Select the draft text to copy it."); }
+              }}>Copy draft</Button> :
+                <Button type="submit" className="primary-action" disabled={followUpBusy || !followUpPrompt.trim() || !followUpConsent}>{followUpBusy ? "Writing draft…" : "Generate draft"}</Button>}
+            </DialogFooter>
           </form>
         </DialogContent>
       </Dialog>
@@ -683,14 +696,13 @@ export default function Home() {
       <Dialog open={dialog === "gmail"} onOpenChange={(open) => { if (!open) setDialog(null); }}>
         <DialogContent className="app-dialog simple-dialog">
           <DialogHeader><div className="dialog-hero-icon"><Mail size={20} /></div><DialogTitle>{gmailEmail ? "Gmail connected" : "Connect your Gmail"}</DialogTitle><DialogDescription>{gmailEmail ? `Connected as ${gmailEmail}.` : "Continue to Google to choose an account and approve Gmail access. JobPilot never asks for your Gmail password."}</DialogDescription></DialogHeader>
-          <div className="permission-note"><strong>Gmail access for tracking and requested follow-ups</strong><p>After you connect, JobPilot scans up to the last 60 days for job-search messages and checks for updates when you reopen the dashboard. It fetches an email body only when you open it or request an AI follow-up. Message bodies and résumé contents are not stored.</p><p>When you submit a follow-up, JobPilot writes and sends the reply in that email thread. Reconnect Google to approve the Gmail send permission if your existing connection only has read access.</p></div>
+          <div className="permission-note"><strong>Read-only Gmail access</strong><p>After you connect, JobPilot scans up to the last 60 days for job-search messages and checks for updates when you reopen the dashboard. It fetches an email body only when you open it or request an AI follow-up. Message bodies and résumé contents are not stored.</p><p>When you explicitly consent, JobPilot generates an editable draft for review. JobPilot never sends it.</p></div>
           {gmailEmail && <p className="dialog-description">{gmailTracked} relevant messages tracked{gmailLastSync ? ` · last synced ${new Date(gmailLastSync).toLocaleString()}` : " · not synced yet"}.</p>}
           {gmailError && <div className="integration-error" role="alert">{gmailError}</div>}
           {gmailNotice && <div className="integration-success" role="status">{gmailNotice}</div>}
           <DialogFooter>
             {gmailEmail && <Button variant="outline" disabled={gmailBusy} onClick={disconnectGmail}>{gmailBusy ? "Disconnecting…" : "Disconnect Gmail"}</Button>}
             <Button variant="outline" disabled={gmailBusy} onClick={() => setDialog(null)}>Close</Button>
-            {gmailEmail && <Button variant="outline" disabled={gmailBusy} onClick={connectGmail}>Reconnect for sending</Button>}
             {gmailEmail && <Button className="primary-action" disabled={gmailBusy} onClick={syncGmail}>{gmailBusy ? "Syncing…" : "Sync Gmail"}</Button>}
             {!gmailEmail && <Button className="primary-action" disabled={gmailBusy} onClick={connectGmail}>{gmailBusy ? "Connecting…" : "Continue with Google"}</Button>}
           </DialogFooter>

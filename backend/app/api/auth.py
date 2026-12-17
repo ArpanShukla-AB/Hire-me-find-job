@@ -31,6 +31,8 @@ router = APIRouter(prefix="/auth/google", tags=["Google OAuth"])
 
 OAUTH_STATE_COOKIE = "jobpilot_google_oauth_state"
 OAUTH_VERIFIER_COOKIE = "jobpilot_google_oauth_verifier"
+OAUTH_PURPOSE_COOKIE = "jobpilot_google_oauth_purpose"
+GMAIL_COMPOSE_SCOPE = "https://www.googleapis.com/auth/gmail.compose"
 SESSION_COOKIE = "jobpilot_session"
 OAUTH_STATE_MAX_AGE = 600
 SESSION_MAX_AGE = 60 * 60 * 24 * 14
@@ -43,6 +45,10 @@ GOOGLE_SCOPES = [
 
 class ConnectStartResponse(BaseModel):
     authorization_url: str
+
+
+class DraftPermissionRequest(BaseModel):
+    consent: bool = False
 
 
 class GmailStatusResponse(BaseModel):
@@ -58,7 +64,7 @@ def _google_configured() -> bool:
     )
 
 
-def _flow(state: Optional[str] = None) -> Flow:
+def _flow(state: Optional[str] = None, draft: bool = False) -> Flow:
     if not _google_configured():
         raise HTTPException(
             status_code=503,
@@ -81,7 +87,7 @@ def _flow(state: Optional[str] = None) -> Flow:
     }
     flow = Flow.from_client_config(
         client_config,
-        scopes=GOOGLE_SCOPES,
+        scopes=GOOGLE_SCOPES + ([GMAIL_COMPOSE_SCOPE] if draft else []),
         state=state,
         autogenerate_code_verifier=True,
     )
@@ -94,7 +100,7 @@ def _secure_cookie() -> bool:
 
 
 def _clear_state_cookie(response: Response) -> None:
-    for cookie_name in (OAUTH_STATE_COOKIE, OAUTH_VERIFIER_COOKIE):
+    for cookie_name in (OAUTH_STATE_COOKIE, OAUTH_VERIFIER_COOKIE, OAUTH_PURPOSE_COOKIE):
         response.delete_cookie(
             cookie_name,
             path=f"{settings.api_prefix}/auth/google/callback",
@@ -162,6 +168,25 @@ def start_google_oauth(
     return ConnectStartResponse(authorization_url=authorization_url)
 
 
+@router.post("/draft-permission", response_model=ConnectStartResponse)
+def start_draft_permission(request: Request, response: Response, body: DraftPermissionRequest, db: Session = Depends(get_db)) -> ConnectStartResponse:
+    if not body.consent:
+        raise HTTPException(status_code=400, detail="Confirm Gmail draft authorization first.")
+    subject = _session_subject(request)
+    if not subject or not db.get(GmailConnection, subject):
+        raise HTTPException(status_code=401, detail="Connect Gmail first.")
+    state = secrets.token_urlsafe(32)
+    flow = _flow(state, draft=True)
+    authorization_url, _ = flow.authorization_url(access_type="offline", include_granted_scopes="true", prompt="consent")
+    options = dict(max_age=OAUTH_STATE_MAX_AGE, path=f"{settings.api_prefix}/auth/google/callback",
+                   secure=_secure_cookie(), httponly=True, samesite="lax")
+    response.set_cookie(OAUTH_STATE_COOKIE, state, **options)
+    response.set_cookie(OAUTH_VERIFIER_COOKIE, flow.code_verifier, **options)
+    response.set_cookie(OAUTH_PURPOSE_COOKIE, "draft", **options)
+    response.headers["Cache-Control"] = "no-store"
+    return ConnectStartResponse(authorization_url=authorization_url)
+
+
 @router.get("/callback")
 def google_oauth_callback(
     request: Request,
@@ -180,7 +205,8 @@ def google_oauth_callback(
         return _frontend_result("connect_error")
 
     try:
-        flow = _flow(state)
+        draft = request.cookies.get(OAUTH_PURPOSE_COOKIE) == "draft"
+        flow = _flow(state, draft=draft)
         flow.code_verifier = saved_verifier
         flow.fetch_token(code=code)
         credential = flow.credentials
@@ -196,8 +222,12 @@ def google_oauth_callback(
         if not isinstance(google_subject, str) or not isinstance(email, str) or claims.get("email_verified") is not True:
             return _frontend_result("identity_error")
 
+        if draft and (_session_subject(request) != google_subject or GMAIL_COMPOSE_SCOPE not in (credential.granted_scopes or [])):
+            return _frontend_result("draft_permission_denied")
         connection = db.get(GmailConnection, google_subject)
         refresh_token = credential.refresh_token
+        if draft and not refresh_token:
+            return _frontend_result("reauthorize")
         if not refresh_token and connection is None:
             return _frontend_result("reauthorize")
         if connection is None:
@@ -207,17 +237,17 @@ def google_oauth_callback(
                 google_subject=google_subject,
                 email=email,
                 encrypted_refresh_token=encrypt_refresh_token(refresh_token),
-                scopes=" ".join(credential.scopes or GOOGLE_SCOPES),
+                scopes=" ".join(credential.granted_scopes or credential.scopes or GOOGLE_SCOPES),
             )
             db.add(connection)
         else:
             connection.email = email
             if refresh_token:
                 connection.encrypted_refresh_token = encrypt_refresh_token(refresh_token)
-            connection.scopes = " ".join(credential.scopes or GOOGLE_SCOPES)
+            connection.scopes = " ".join(credential.granted_scopes or credential.scopes or GOOGLE_SCOPES)
         db.commit()
 
-        result = _frontend_result("connected")
+        result = _frontend_result("draft_enabled" if draft else "connected")
         result.set_cookie(
             SESSION_COOKIE,
             create_session_token(google_subject),

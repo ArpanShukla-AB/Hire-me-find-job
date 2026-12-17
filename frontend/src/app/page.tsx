@@ -207,7 +207,10 @@ export default function Home() {
     let active = true;
     const params = new URLSearchParams(window.location.search);
     const callbackResult = params.get("gmail");
-    if (callbackResult) {
+    if (callbackResult === "draft_enabled") {
+      window.close();
+      window.history.replaceState(null, "", window.location.pathname);
+    } else if (callbackResult) {
       window.setTimeout(() => {
         if (!active) return;
         setDialog("gmail");
@@ -409,6 +412,44 @@ export default function Home() {
     } finally {
       setFollowUpBusy(false);
     }
+  }
+
+  async function authorizeGmailDrafts() {
+    const popup = window.open("about:blank", "_blank");
+    if (!popup) { setFollowUpError("Allow pop-ups to authorize Gmail drafts."); return; }
+    popup.opener = null;
+    setFollowUpError("");
+    try {
+      const response = await fetch(`${apiBaseUrl}/api/v1/auth/google/draft-permission`, {
+        method: "POST", credentials: "include", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ consent: true }),
+      });
+      const result = await response.json() as { authorization_url: string; detail?: string };
+      if (!response.ok) throw new Error(result.detail || "Could not start authorization.");
+      popup.location.href = result.authorization_url;
+      setFollowUpSuccess("Complete Google authorization in the new tab, then save your draft here.");
+    } catch (error) {
+      popup.close();
+      setFollowUpError(error instanceof Error ? error.message : "Authorization failed.");
+    }
+  }
+
+  async function saveGmailDraft() {
+    if (!followUpDraft || !followUpMessage) return;
+    setFollowUpBusy(true);
+    setFollowUpError("");
+    setFollowUpSuccess("");
+    try {
+      const response = await fetch(`${apiBaseUrl}/api/v1/gmail/messages/${encodeURIComponent(followUpMessage.id)}/draft`, {
+        method: "POST", credentials: "include", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ consent: true, body: followUpDraft.generated_body }),
+      });
+      const result = await response.json() as { detail?: string };
+      if (!response.ok) throw new Error(result.detail || "Could not save the Gmail draft.");
+      setFollowUpSuccess("Saved to Gmail Drafts. Nothing was sent.");
+    } catch (error) {
+      setFollowUpError(error instanceof Error ? error.message : "Could not save the Gmail draft.");
+    } finally { setFollowUpBusy(false); }
   }
 
   async function connectGmail() {
@@ -707,11 +748,14 @@ export default function Home() {
             {followUpDraft && <>
               <p className="follow-up-disclosure">To: {followUpDraft.recipient} · {followUpDraft.subject}</p>
               <label htmlFor="follow-up-draft">Edit your draft</label>
-              <textarea id="follow-up-draft" value={followUpDraft.generated_body} onChange={(event) => setFollowUpDraft({ ...followUpDraft, generated_body: event.target.value })} />
+              <textarea id="follow-up-draft" maxLength={18000} value={followUpDraft.generated_body} onChange={(event) => setFollowUpDraft({ ...followUpDraft, generated_body: event.target.value })} />
+              <p className="follow-up-disclosure">Gmail draft access is optional. Google’s compose permission also allows sending, but JobPilot only creates drafts.</p>
+              <Button type="button" variant="outline" disabled={followUpBusy} onClick={() => void authorizeGmailDrafts()}>Authorize Gmail drafts</Button>
             </>}
             {followUpError && <div className="integration-error" role="alert">{followUpError}</div>}
             {followUpSuccess && <div className="integration-success" role="status">{followUpSuccess}</div>}
             <DialogFooter><Button type="button" variant="outline" disabled={followUpBusy} onClick={() => setDialog(null)}>Close</Button>
+              {followUpDraft && <Button type="button" disabled={followUpBusy || !followUpDraft.generated_body.trim()} onClick={() => void saveGmailDraft()}>Save to Gmail Drafts</Button>}
               {followUpDraft ? <Button type="button" className="primary-action" onClick={async () => {
                 try { await navigator.clipboard.writeText(followUpDraft.generated_body); setFollowUpSuccess("Draft copied."); }
                 catch { setFollowUpError("Copy failed. Select the draft text to copy it."); }

@@ -3,6 +3,7 @@ import time
 from threading import Lock, Thread
 import re
 import base64
+from email.message import EmailMessage
 from email.utils import getaddresses
 from html.parser import HTMLParser
 from datetime import datetime, timezone
@@ -18,7 +19,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.api.auth import SESSION_COOKIE
+from app.api.auth import SESSION_COOKIE, GMAIL_COMPOSE_SCOPE
 from app.config import settings
 from app.db import get_db, SessionLocal
 from app.models import GmailConnection, GmailMessage
@@ -97,6 +98,11 @@ class GmailMessageDetail(GmailMessageSummary):
 class FollowUpRequest(BaseModel):
     prompt: str = Field(min_length=3, max_length=4000)
     consent: bool = False
+
+
+class SaveDraftRequest(BaseModel):
+    consent: bool = False
+    body: str = Field(min_length=1, max_length=18000)
 
 
 class FollowUpResponse(BaseModel):
@@ -447,6 +453,54 @@ def generate_follow_up(
     if not generated:
         raise HTTPException(status_code=502, detail="AI returned an empty draft. Please try again.")
     return FollowUpResponse(recipient=recipient, subject=reply_subject, generated_body=generated)
+
+
+@router.post("/messages/{message_id}/draft")
+def save_gmail_draft(message_id: str, body: SaveDraftRequest, request: Request, db: Session = Depends(get_db)) -> dict[str, str]:
+    subject = _subject(request)
+    if not body.consent:
+        raise HTTPException(status_code=400, detail="Confirm saving this draft to Gmail.")
+    connection = db.get(GmailConnection, subject)
+    if not connection or GMAIL_COMPOSE_SCOPE not in connection.scopes.split():
+        raise HTTPException(status_code=403, detail="Authorize Gmail draft access first.")
+    row = db.get(GmailMessage, (subject, message_id))
+    if not row or row.excluded_at or not row.status or not _is_job_related(row.subject, row.sender, known_status=row.status):
+        raise HTTPException(status_code=404, detail="This job message is no longer available.")
+    if (row.status_override or row.status) not in {"Applied", "No response"}:
+        raise HTTPException(status_code=409, detail="A follow-up is not appropriate for this application status.")
+    if not settings.google_client_id or not settings.google_client_secret:
+        raise HTTPException(status_code=503, detail="Google OAuth is not configured.")
+    credentials = Credentials(token=None, refresh_token=decrypt_refresh_token(connection.encrypted_refresh_token),
+        token_uri="https://oauth2.googleapis.com/token", client_id=settings.google_client_id,
+        client_secret=settings.google_client_secret.get_secret_value(),
+        scopes=["https://www.googleapis.com/auth/gmail.readonly", GMAIL_COMPOSE_SCOPE])
+    service = build("gmail", "v1", credentials=credentials, cache_discovery=False)
+    try:
+        thread = service.users().threads().get(userId="me", id=row.thread_id, format="metadata",
+            metadataHeaders=["From", "Reply-To", "Subject", "Message-ID"]).execute()
+        messages = thread.get("messages", [])
+        if not messages or messages[-1].get("id") != message_id:
+            raise HTTPException(status_code=409, detail="This conversation has changed. Review the latest message.")
+        payload = messages[-1].get("payload", {})
+        addresses = getaddresses([_header(payload, "Reply-To") or _header(payload, "From")])
+        recipient = next((address for _, address in addresses if "@" in address), "")
+        if not recipient or recipient.casefold().startswith(("no-reply@", "noreply@", "donotreply@")):
+            raise HTTPException(status_code=400, detail="This message has no replyable sender.")
+        mail = EmailMessage()
+        mail["To"] = recipient
+        original_subject = _header(payload, "Subject") or row.subject
+        mail["Subject"] = original_subject if original_subject.lower().startswith("re:") else f"Re: {original_subject}"
+        message_header = _header(payload, "Message-ID")
+        if not message_header or "\n" in message_header or "\r" in message_header:
+            raise HTTPException(status_code=409, detail="This message cannot be linked to a Gmail draft.")
+        mail["In-Reply-To"] = message_header
+        mail["References"] = message_header
+        mail.set_content(body.body)
+        raw = base64.urlsafe_b64encode(mail.as_bytes()).decode("ascii")
+        result = service.users().drafts().create(userId="me", body={"message": {"raw": raw, "threadId": row.thread_id}}).execute()
+    except (HttpError, GoogleAuthError, ValueError) as error:
+        raise _google_failure(error) from error
+    return {"draft_id": str(result["id"])}
 
 
 @router.get("/sync/status", response_model=GmailSyncStatusResponse)

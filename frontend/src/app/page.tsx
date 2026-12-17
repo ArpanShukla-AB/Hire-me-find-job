@@ -83,6 +83,9 @@ type GmailStatus = {
 type GmailSyncStatus = {
   total_tracked: number;
   last_sync_at: string | null;
+  running?: boolean;
+  processed?: number;
+  error?: string | null;
 };
 
 type GmailTrackedApplication = {
@@ -124,16 +127,6 @@ const starterApplications: Application[] = [
   { id: 3, company: "Notion", initials: "N", color: "#20242c", role: "Product Designer", date: "Oct 22, 2026", status: "Applied", followUp: "Nov 1" },
   { id: 4, company: "Figma", initials: "F", color: "#ef6c55", role: "UX Designer, Growth", date: "Oct 19, 2026", status: "No response", followUp: "Nov 1" },
   { id: 5, company: "Vercel", initials: "V", color: "#17191d", role: "Design Engineer", date: "Oct 16, 2026", status: "Applied" },
-];
-
-const weeklyActivity = [
-  { day: "Mon", applications: 2, interviews: 1 },
-  { day: "Tue", applications: 4, interviews: 0 },
-  { day: "Wed", applications: 3, interviews: 1 },
-  { day: "Thu", applications: 6, interviews: 1 },
-  { day: "Fri", applications: 3, interviews: 0 },
-  { day: "Sat", applications: 1, interviews: 0 },
-  { day: "Sun", applications: 2, interviews: 1 },
 ];
 
 const statusMix = [
@@ -270,6 +263,29 @@ export default function Home() {
     const normalizedQuery = query.trim().toLowerCase();
     return recentEmails.filter((email) => !normalizedQuery || `${email.company} ${email.subject} ${email.kind}`.toLowerCase().includes(normalizedQuery));
   }, [query]);
+
+  const [activityNow, setActivityNow] = useState<Date | null>(null);
+  useEffect(() => { const timer = window.setTimeout(() => setActivityNow(new Date()), 0); return () => window.clearTimeout(timer); }, []);
+  const yearlyActivity = useMemo(() => {
+    if (!activityNow) return [];
+    const now = activityNow;
+    const firstMonth = new Date(now.getFullYear(), now.getMonth() - 12, 1);
+    const buckets = Array.from({ length: 13 }, (_, index) => {
+      const date = new Date(firstMonth.getFullYear(), firstMonth.getMonth() + index, 1);
+      return { day: date.toLocaleDateString(undefined, { month: "short", year: "2-digit" }), applications: 0, interviews: 0 };
+    });
+    const cutoff = new Date(now); cutoff.setDate(cutoff.getDate() - 365);
+    for (const application of gmailApplications) {
+      const date = new Date(application.date);
+      if (Number.isNaN(date.getTime()) || date < cutoff || date > now) continue;
+      const index = (date.getFullYear() - firstMonth.getFullYear()) * 12 + date.getMonth() - firstMonth.getMonth();
+      if (buckets[index]) {
+        buckets[index].applications += 1;
+        if (application.status === "Interview" || application.status === "HR round") buckets[index].interviews += 1;
+      }
+    }
+    return buckets;
+  }, [gmailApplications, activityNow]);
 
   const totalApplications = gmailEmail ? gmailApplications.length : 24;
   const countStatus = (status: ApplicationStatus) => applications.filter((application) => application.status === status).length;
@@ -436,24 +452,37 @@ export default function Home() {
     }
   }
 
-  async function syncGmail() {
+  async function syncGmail(rescan = false) {
     setGmailBusy(true);
     setGmailError("");
     setGmailNotice("");
     try {
-      const response = await fetch(`${apiBaseUrl}/api/v1/gmail/sync`, {
+      const response = await fetch(`${apiBaseUrl}/api/v1/gmail/sync${rescan ? "?rescan=true" : ""}`, {
         method: "POST",
         credentials: "include",
       });
-      const result = await response.json() as GmailSyncStatus & { imported?: number; detail?: string; initial_sync?: boolean };
-      if (!response.ok) throw new Error(result.detail || "Gmail sync could not complete.");
-      setGmailTracked(result.total_tracked);
-      setGmailLastSync(result.last_sync_at);
-      setGmailNotice(result.initial_sync
-        ? `First sync complete. ${result.imported || 0} relevant messages imported from the last 60 days.`
-        : `Sync complete. ${result.imported || 0} new relevant messages imported.`);
-      await loadTrackedApplications();
-      await loadGmailMessages();
+      const result = await response.json() as { detail?: string };
+      if (!response.ok) throw new Error(result.detail || "Gmail sync could not start.");
+      setGmailNotice("Sync started. You can use the dashboard while messages are imported.");
+      const poll = async () => {
+        try {
+          const statusResponse = await fetch(`${apiBaseUrl}/api/v1/gmail/sync/status`, { credentials: "include", cache: "no-store" });
+          if (!statusResponse.ok) throw new Error("Could not check sync progress.");
+          const status = await statusResponse.json() as GmailSyncStatus;
+          setGmailTracked(status.total_tracked);
+          setGmailLastSync(status.last_sync_at);
+          await loadTrackedApplications();
+          await loadGmailMessages();
+          if (status.error) { setGmailError(status.error); setGmailNotice(""); return; }
+          if (status.running) {
+            setGmailNotice(`Syncing in the background · ${status.processed || 0} messages checked · ${status.total_tracked} relevant messages saved.`);
+            window.setTimeout(() => void poll(), 5000);
+          } else {
+            setGmailNotice(`Sync complete. ${status.total_tracked} relevant messages tracked.`);
+          }
+        } catch { setGmailError("Could not check sync progress. Refresh the page to try again."); }
+      };
+      void poll();
     } catch (error) {
       setGmailError(error instanceof TypeError
         ? `Could not reach the JobPilot API at ${apiBaseUrl}. Start the backend and try again.`
@@ -573,14 +602,14 @@ export default function Home() {
           <section className="chart-grid" id="analytics" aria-label="Job search analytics">
             <Card className="panel activity-panel">
               <CardHeader className="panel-heading">
-                <div><CardTitle>Application activity</CardTitle><p>Applications and interviews this week</p></div>
-                <span className="range-button" aria-label="Activity range: this week">This week <ChevronDown size={14} /></span>
+                <div><CardTitle>Application activity</CardTitle><p>Applications and current interview statuses over the past year</p></div>
+                <span className="range-button" aria-label="Activity range: past year">Past year</span>
               </CardHeader>
               <CardContent className="activity-chart-wrap">
                 <div className="chart-legend"><span><i className="legend-square purple-square" /> Applications</span><span><i className="legend-square green-square" /> Interviews</span></div>
                 <div className="activity-chart">
                   <ResponsiveContainer width="100%" height="100%">
-                    <BarChart data={weeklyActivity} margin={{ top: 8, right: 8, left: -20, bottom: 0 }} barGap={5}>
+                    <BarChart data={yearlyActivity} margin={{ top: 8, right: 8, left: -20, bottom: 0 }} barGap={5}>
                       <CartesianGrid vertical={false} stroke="#eef0f5" strokeDasharray="4 5" />
                       <XAxis dataKey="day" axisLine={false} tickLine={false} tick={{ fill: "#98a0af", fontSize: 11 }} dy={12} />
                       <YAxis axisLine={false} tickLine={false} tick={{ fill: "#a4aab6", fontSize: 10 }} allowDecimals={false} />
@@ -703,7 +732,7 @@ export default function Home() {
           <DialogFooter>
             {gmailEmail && <Button variant="outline" disabled={gmailBusy} onClick={disconnectGmail}>{gmailBusy ? "Disconnecting…" : "Disconnect Gmail"}</Button>}
             <Button variant="outline" disabled={gmailBusy} onClick={() => setDialog(null)}>Close</Button>
-            {gmailEmail && <Button className="primary-action" disabled={gmailBusy} onClick={syncGmail}>{gmailBusy ? "Syncing…" : "Sync Gmail"}</Button>}
+            {gmailEmail && <Button className="primary-action" disabled={gmailBusy} onClick={() => void syncGmail(true)}>{gmailBusy ? "Syncing…" : "Scan last 60 days"}</Button>}
             {!gmailEmail && <Button className="primary-action" disabled={gmailBusy} onClick={connectGmail}>{gmailBusy ? "Connecting…" : "Continue with Google"}</Button>}
           </DialogFooter>
         </DialogContent>

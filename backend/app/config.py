@@ -13,7 +13,7 @@ class Settings(BaseSettings):
     cors_origins: str = "http://localhost:3000"
     database_url: str = "postgresql+psycopg://jobpilot:jobpilot@localhost:5432/jobpilot"
     redis_url: str = "redis://localhost:6379/0"
-    gmail_initial_sync_days: int = Field(default=60, ge=1, le=60)
+    gmail_initial_sync_days: int = Field(default=60, ge=1, le=365)
     google_client_id: Optional[str] = None
     google_client_secret: Optional[SecretStr] = None
     google_redirect_uri: Optional[str] = None

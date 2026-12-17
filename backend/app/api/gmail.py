@@ -1,4 +1,6 @@
 import logging
+import time
+from threading import Lock, Thread
 import re
 import base64
 from email.utils import getaddresses
@@ -18,7 +20,7 @@ from sqlalchemy.orm import Session
 
 from app.api.auth import SESSION_COOKIE
 from app.config import settings
-from app.db import get_db
+from app.db import get_db, SessionLocal
 from app.models import GmailConnection, GmailMessage
 from app.security import decrypt_refresh_token, read_session_subject
 from openai import OpenAI
@@ -28,6 +30,8 @@ logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/gmail", tags=["Gmail sync"])
 JOB_SEARCH_QUERY = "{application applied interview recruiter assessment offer rejection hiring position job vacancy}"
 METADATA_HEADERS = ["Subject", "From", "Date"]
+_sync_lock = Lock()
+_sync_jobs: dict[str, dict[str, Any]] = {}
 
 
 class GmailSyncResponse(BaseModel):
@@ -40,6 +44,9 @@ class GmailSyncResponse(BaseModel):
 class GmailSyncStatusResponse(BaseModel):
     total_tracked: int
     last_sync_at: datetime | None
+    running: bool = False
+    processed: int = 0
+    error: str | None = None
 
 
 class TrackedApplication(BaseModel):
@@ -229,9 +236,11 @@ def _extract_application(subject: str, sender: str, snippet: str) -> tuple[str |
 
 
 def _save_message(db: Session, google_subject: str, service: Any, message_id: str) -> bool:
+    # Spread metadata requests over time and retry transient Gmail quota errors.
+    time.sleep(0.5)
     message = service.users().messages().get(
         userId="me", id=message_id, format="metadata", metadataHeaders=METADATA_HEADERS
-    ).execute()
+    ).execute(num_retries=8)
     payload = message.get("payload", {})
     subject = _header(payload, "Subject")
     sender = _header(payload, "From")
@@ -266,9 +275,14 @@ def _list_initial(service: Any, db: Session, google_subject: str) -> int:
     while True:
         result = service.users().messages().list(
             userId="me", q=query, maxResults=500, pageToken=page_token
-        ).execute()
+        ).execute(num_retries=8)
         for item in result.get("messages", []):
             imported += int(_save_message(db, google_subject, service, item["id"]))
+            with _sync_lock:
+                if google_subject in _sync_jobs:
+                    _sync_jobs[google_subject]["processed"] += 1
+            if _sync_jobs.get(google_subject, {}).get("processed", 0) % 20 == 0:
+                db.commit()
         page_token = result.get("nextPageToken")
         if not page_token:
             return imported
@@ -281,7 +295,7 @@ def _list_incremental(service: Any, db: Session, google_subject: str, start_hist
     while True:
         result = service.users().history().list(
             userId="me", startHistoryId=start_history_id, historyTypes=["messageAdded"], pageToken=page_token
-        ).execute()
+        ).execute(num_retries=8)
         latest_history_id = str(result.get("historyId", latest_history_id))
         for history in result.get("history", []):
             for added in history.get("messagesAdded", []):
@@ -295,6 +309,8 @@ def _list_incremental(service: Any, db: Session, google_subject: str, start_hist
 
 def _google_failure(error: Exception) -> HTTPException:
     logger.warning("Gmail sync failed: %s", error)
+    if isinstance(error, HttpError) and (getattr(error.resp, "status", None) == 429 or "rateLimitExceeded" in str(error) or "userRateLimitExceeded" in str(error)):
+        return HTTPException(status_code=429, detail="Gmail is limiting requests. Please wait a few minutes and try syncing again.")
     if isinstance(error, HttpError) and getattr(error.resp, "status", None) in (401, 403):
         return HTTPException(status_code=401, detail="Gmail access expired or was revoked. Reconnect Gmail.")
     if isinstance(error, GoogleAuthError) and "invalid_grant" in str(error).casefold():
@@ -440,7 +456,9 @@ def gmail_sync_status(request: Request, db: Session = Depends(get_db)) -> GmailS
     if not connection:
         raise HTTPException(status_code=404, detail="Gmail is not connected.")
     count = _tracked_message_count(db, google_subject)
-    return GmailSyncStatusResponse(total_tracked=count, last_sync_at=connection.last_sync_at)
+    with _sync_lock:
+        job = dict(_sync_jobs.get(google_subject, {}))
+    return GmailSyncStatusResponse(total_tracked=count, last_sync_at=connection.last_sync_at, running=job.get("running", False), processed=job.get("processed", 0), error=job.get("error"))
 
 
 @router.get("/messages", response_model=GmailMessageListResponse)
@@ -545,18 +563,16 @@ def tracked_applications(request: Request, db: Session = Depends(get_db)) -> Tra
     return TrackedApplicationsResponse(applications=list(grouped.values()))
 
 
-@router.post("/sync", response_model=GmailSyncResponse)
-def sync_gmail(request: Request, db: Session = Depends(get_db)) -> GmailSyncResponse:
-    """Import relevant metadata after Gmail consent; the first sync is capped to 60 days."""
-    google_subject = _subject(request)
+def _run_sync(google_subject: str, rescan: bool, db: Session) -> GmailSyncResponse:
+    """Import relevant metadata after Gmail consent; the first sync defaults to 60 days."""
     connection = db.get(GmailConnection, google_subject)
     if not connection:
         raise HTTPException(status_code=404, detail="Gmail is not connected.")
     service = _service(connection)
-    initial_sync = connection.history_id is None
+    initial_sync = rescan or connection.history_id is None
     imported = 0
     try:
-        if connection.history_id:
+        if connection.history_id and not rescan:
             try:
                 imported, history_id = _list_incremental(service, db, google_subject, connection.history_id)
             except HttpError as error:
@@ -578,3 +594,30 @@ def sync_gmail(request: Request, db: Session = Depends(get_db)) -> GmailSyncResp
         raise _google_failure(error) from error
     total = _tracked_message_count(db, google_subject)
     return GmailSyncResponse(imported=imported, total_tracked=total, initial_sync=initial_sync, last_sync_at=connection.last_sync_at)
+
+
+def _background_sync(google_subject: str, rescan: bool) -> None:
+    try:
+        with SessionLocal() as db:
+            _run_sync(google_subject, rescan, db)
+    except Exception as error:
+        logger.warning("Background Gmail sync failed (%s)", type(error).__name__)
+        detail = error.detail if isinstance(error, HTTPException) and isinstance(error.detail, str) else "Gmail sync failed. Please try again."
+        with _sync_lock:
+            _sync_jobs[google_subject]["error"] = detail
+    finally:
+        with _sync_lock:
+            _sync_jobs[google_subject]["running"] = False
+
+
+@router.post("/sync", status_code=202)
+def sync_gmail(request: Request, rescan: bool = False, db: Session = Depends(get_db)) -> dict[str, bool]:
+    google_subject = _subject(request)
+    if not db.get(GmailConnection, google_subject):
+        raise HTTPException(status_code=404, detail="Gmail is not connected.")
+    with _sync_lock:
+        if _sync_jobs.get(google_subject, {}).get("running"):
+            return {"running": True}
+        _sync_jobs[google_subject] = {"running": True, "processed": 0, "error": None}
+    Thread(target=_background_sync, args=(google_subject, rescan), daemon=True).start()
+    return {"running": True}

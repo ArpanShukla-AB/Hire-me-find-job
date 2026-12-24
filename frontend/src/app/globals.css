@@ -92,10 +92,9 @@ a { color: inherit; text-decoration: none; }
 
 .app-shell { min-height: 100vh; }
 .sidebar { position: fixed; inset: 0 auto 0 0; z-index: 20; display: flex; width: 250px; flex-direction: column; border-right: 1px solid #ececf2; background: #fff; padding: 25px 16px 14px; }
-.brand { display: flex; height: 36px; align-items: center; gap: 10px; padding: 0 9px; }
-.brand-mark { display: grid; width: 30px; height: 30px; place-items: center; border-radius: 10px; background: #6655dc; color: #fff; box-shadow: 0 4px 11px #6655dc32; }
-.brand-name { color: #222239; font-size: 18px; font-weight: 750; letter-spacing: -0.8px; }
-.brand-name span { padding-left: 3px; color: #7769e5; font-size: 12px; letter-spacing: 0; }
+.brand { display: flex; height: 48px; align-items: center; justify-content: center; }
+.brand img { width: 192px; max-width: 100%; height: auto; }
+
 .workspace-switcher { display: flex; align-items: center; gap: 10px; margin: 32px 0 29px; border: 1px solid #eeeff4; border-radius: 11px; padding: 10px; color: #8b91a0; }
 .workspace-avatar { display: grid; width: 32px; height: 32px; flex: 0 0 auto; place-items: center; border-radius: 9px; background: linear-gradient(145deg,#e8e3ff,#d7d0ff); color: #5c4ec7; font-size: 13px; font-weight: 700; }
 .workspace-copy, .profile-copy { display: grid; min-width: 0; flex: 1; gap: 3px; }

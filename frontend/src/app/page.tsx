@@ -1,5 +1,6 @@
 "use client";
 
+import Image from "next/image";
 import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import {
   Activity,
@@ -581,9 +582,8 @@ export default function Home() {
     <div className={`app-shell ${mobileNavOpen ? "nav-open" : ""}`} id="overview">
       <button className="mobile-scrim" aria-label="Close navigation" onClick={() => setMobileNavOpen(false)} />
       <aside className="sidebar">
-        <a className="brand" href="#overview" aria-label="JobPilot AI home">
-          <span className="brand-mark"><Sparkles size={19} strokeWidth={2.3} /></span>
-          <span className="brand-name">jobpilot<span>AI</span></span>
+        <a className="brand" href="#overview" aria-label="JobPilotAB home">
+          <Image src="/brand/jobpilotab-transparent.png" width={192} height={64} alt="JobPilotAB" loading="eager" />
         </a>
         <div className="workspace-switcher">
           <span className="workspace-avatar">A</span>

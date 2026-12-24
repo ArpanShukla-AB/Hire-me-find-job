@@ -9,7 +9,7 @@ JobPilot AI is a single workspace for automatically tracking a user's job search
 
 The project includes a responsive Next.js dashboard and a Google OAuth flow for Gmail. After connection, the dashboard starts an initial scan of up to 60 days of relevant mail and uses Gmail history for updates on later dashboard visits. It classifies likely application messages from their headers and Gmail snippets, then persists only message metadata and extracted company, role, and status fields. Users can correct those fields or exclude a message. Message bodies are fetched only when opened and are not persisted. Extracted roles are heuristic and can be incomplete when an email does not identify the company or position clearly.
 
-The intended normal workflow needs no manual application feeding: after the user connects Gmail through Google OAuth, JobPilot imports up to the last 60 days of relevant mail and checks Gmail history when the dashboard opens. A scheduled background sync is still on the roadmap. The product must never ask for or store a Gmail password. For eligible recent application messages, users can consent to AI drafting, edit the result, and copy it for review. Saving to Gmail Drafts requires separate Google consent. JobPilot does not send email.
+The intended normal workflow needs no manual application feeding: after the user connects Gmail through Google OAuth, JobPilot imports up to the last 60 days of relevant mail and checks Gmail history when the dashboard opens. A scheduled background sync is still on the roadmap. The product must never ask for or store a Gmail password. For eligible recent application messages, users can consent to AI drafting, edit the result, and copy it for review. Saving to Gmail Drafts requires separate Google consent. Users can also explicitly confirm Send on a reviewed reply.
 
 ### Roadmap
 
@@ -24,6 +24,7 @@ The intended normal workflow needs no manual application feeding: after the user
 - [x] Classify likely application messages into deduplicated, persistent company/role/status records without manual feeding.
 - [x] Add user correction and exclusion controls for Gmail-derived messages.
 - [x] Add permission-gated, editable Gemini drafts for selected conversations (backend `GEMINI_API_KEY`) without sending.
+- [x] Send a reviewed Gmail reply only after confirmation of the sender, recipient and content.
 - [x] Add separately authorized Gmail Drafts creation for reviewed follow-ups.
 - [ ] Add supported, user-authorized job-portal status connectors with source and last-checked details.
 - [ ] Add opt-in WhatsApp tracking and reminders through signed n8n workflows.

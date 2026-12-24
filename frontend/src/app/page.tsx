@@ -186,6 +186,7 @@ export default function Home() {
   const [followUpPrompt, setFollowUpPrompt] = useState("");
   const [followUpConsent, setFollowUpConsent] = useState(false);
   const [followUpDraft, setFollowUpDraft] = useState<{ recipient: string; subject: string; generated_body: string } | null>(null);
+  const [replySent, setReplySent] = useState(false);
   const [followUpBusy, setFollowUpBusy] = useState(false);
   const [followUpError, setFollowUpError] = useState("");
   const [followUpSuccess, setFollowUpSuccess] = useState("");
@@ -383,6 +384,7 @@ export default function Home() {
   }
 
   function startFollowUp(message: GmailMessageSummary) {
+    setReplySent(false);
     setFollowUpMessage(message);
     setFollowUpPrompt("");
     setFollowUpConsent(false);
@@ -427,11 +429,36 @@ export default function Home() {
       const result = await response.json() as { authorization_url: string; detail?: string };
       if (!response.ok) throw new Error(result.detail || "Could not start authorization.");
       popup.location.href = result.authorization_url;
-      setFollowUpSuccess("Complete Google authorization in the new tab, then save your draft here.");
+      setFollowUpSuccess("Complete Google authorization in the new tab, then save or send here.");
     } catch (error) {
       popup.close();
       setFollowUpError(error instanceof Error ? error.message : "Authorization failed.");
     }
+  }
+
+  async function sendReply() {
+    if (!followUpDraft || !followUpMessage || !gmailEmail || followUpBusy || replySent) return;
+    const { recipient, subject, generated_body: body } = followUpDraft;
+    if (!body.trim() || !window.confirm(`Send now from ${gmailEmail} to ${recipient}?\n\n${subject}\n\n${body}`)) return;
+    setFollowUpBusy(true);
+    setFollowUpError("");
+    setFollowUpSuccess("");
+    try {
+      const response = await fetch(`${apiBaseUrl}/api/v1/gmail/messages/${encodeURIComponent(followUpMessage.id)}/send`, {
+        method: "POST", credentials: "include", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ confirm_send: true, recipient, sender: gmailEmail, body }),
+      });
+      const result = await response.json();
+      if (!response.ok && response.status < 500) {
+        setFollowUpError(typeof result.detail === "string" ? result.detail : "Please review your reply.");
+        return;
+      }
+      if (!response.ok || !result.message_id) throw new Error();
+      setReplySent(true);
+      setFollowUpSuccess(`Sent to ${recipient}.`);
+    } catch {
+      setFollowUpError("Delivery could not be confirmed. Check Gmail Sent before retrying.");
+    } finally { setFollowUpBusy(false); }
   }
 
   async function saveGmailDraft() {
@@ -743,20 +770,21 @@ export default function Home() {
             </>}
             {!followUpDraft && <>
               <label><input type="checkbox" checked={followUpConsent} onChange={(event) => setFollowUpConsent(event.target.checked)} /> I consent to sending this selected email and my request to the AI provider for drafting.</label>
-              <p className="follow-up-disclosure">The draft stays in this workspace for review. JobPilot will not send an email.</p>
+              <p className="follow-up-disclosure">The draft stays in this workspace for review. Sending requires separate confirmation.</p>
             </>}
             {followUpDraft && <>
               <p className="follow-up-disclosure">To: {followUpDraft.recipient} · {followUpDraft.subject}</p>
               <label htmlFor="follow-up-draft">Edit your draft</label>
-              <textarea id="follow-up-draft" maxLength={18000} value={followUpDraft.generated_body} onChange={(event) => setFollowUpDraft({ ...followUpDraft, generated_body: event.target.value })} />
-              <p className="follow-up-disclosure">Gmail draft access is optional. Google’s compose permission also allows sending, but JobPilot only creates drafts.</p>
-              <Button type="button" variant="outline" disabled={followUpBusy} onClick={() => void authorizeGmailDrafts()}>Authorize Gmail drafts</Button>
+              <textarea id="follow-up-draft" disabled={followUpBusy || replySent} maxLength={18000} value={followUpDraft.generated_body} onChange={(event) => setFollowUpDraft({ ...followUpDraft, generated_body: event.target.value })} />
+              <p className="follow-up-disclosure">Authorize Gmail compose access once to save or send. Send asks for confirmation.</p>
+              <Button type="button" variant="outline" disabled={followUpBusy} onClick={() => void authorizeGmailDrafts()}>Authorize Gmail compose</Button>
             </>}
             {followUpError && <div className="integration-error" role="alert">{followUpError}</div>}
             {followUpSuccess && <div className="integration-success" role="status">{followUpSuccess}</div>}
             <DialogFooter><Button type="button" variant="outline" disabled={followUpBusy} onClick={() => setDialog(null)}>Close</Button>
-              {followUpDraft && <Button type="button" disabled={followUpBusy || !followUpDraft.generated_body.trim()} onClick={() => void saveGmailDraft()}>Save to Gmail Drafts</Button>}
-              {followUpDraft ? <Button type="button" className="primary-action" onClick={async () => {
+              {followUpDraft && <Button type="button" disabled={replySent || followUpBusy || !followUpDraft.generated_body.trim()} onClick={() => void saveGmailDraft()}>Save to Gmail Drafts</Button>}
+              {followUpDraft && <Button type="button" className="primary-action" disabled={replySent || followUpBusy || !gmailEmail || !followUpDraft.generated_body.trim()} onClick={() => void sendReply()}>{replySent ? "Sent" : "Send"}</Button>}
+              {followUpDraft ? <Button type="button" variant="outline" disabled={followUpBusy} onClick={async () => {
                 try { await navigator.clipboard.writeText(followUpDraft.generated_body); setFollowUpSuccess("Draft copied."); }
                 catch { setFollowUpError("Copy failed. Select the draft text to copy it."); }
               }}>Copy draft</Button> :
@@ -769,7 +797,7 @@ export default function Home() {
       <Dialog open={dialog === "gmail"} onOpenChange={(open) => { if (!open) setDialog(null); }}>
         <DialogContent className="app-dialog simple-dialog">
           <DialogHeader><div className="dialog-hero-icon"><Mail size={20} /></div><DialogTitle>{gmailEmail ? "Gmail connected" : "Connect your Gmail"}</DialogTitle><DialogDescription>{gmailEmail ? `Connected as ${gmailEmail}.` : "Continue to Google to choose an account and approve Gmail access. JobPilot never asks for your Gmail password."}</DialogDescription></DialogHeader>
-          <div className="permission-note"><strong>Read-only Gmail access</strong><p>After you connect, JobPilot scans up to the last 60 days for job-search messages and checks for updates when you reopen the dashboard. It fetches an email body only when you open it or request an AI follow-up. Message bodies and résumé contents are not stored.</p><p>When you explicitly consent, JobPilot generates an editable draft for review. JobPilot never sends it.</p></div>
+          <div className="permission-note"><strong>Read-only Gmail access</strong><p>After you connect, JobPilot scans up to the last 60 days for job-search messages and checks for updates when you reopen the dashboard. It fetches an email body only when you open it or request an AI follow-up. Message bodies and résumé contents are not stored.</p><p>When you explicitly consent, JobPilot generates an editable draft for review. Sending requires your confirmation.</p></div>
           {gmailEmail && <p className="dialog-description">{gmailTracked} relevant messages tracked{gmailLastSync ? ` · last synced ${new Date(gmailLastSync).toLocaleString()}` : " · not synced yet"}.</p>}
           {gmailError && <div className="integration-error" role="alert">{gmailError}</div>}
           {gmailNotice && <div className="integration-success" role="status">{gmailNotice}</div>}

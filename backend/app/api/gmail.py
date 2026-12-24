@@ -105,6 +105,13 @@ class SaveDraftRequest(BaseModel):
     body: str = Field(min_length=1, max_length=18000)
 
 
+class SendReplyRequest(BaseModel):
+    confirm_send: Literal[True]
+    recipient: str
+    sender: str
+    body: str = Field(min_length=1, max_length=18000)
+
+
 class FollowUpResponse(BaseModel):
     recipient: str
     subject: str
@@ -462,13 +469,25 @@ def generate_follow_up(
 
 @router.post("/messages/{message_id}/draft")
 def save_gmail_draft(message_id: str, body: SaveDraftRequest, request: Request, db: Session = Depends(get_db)) -> dict[str, str]:
-    subject = _subject(request)
     if not body.consent:
         raise HTTPException(status_code=400, detail="Confirm saving this draft to Gmail.")
+    return _gmail_reply(message_id, body, request, db)
+
+
+@router.post("/messages/{message_id}/send")
+def send_reply(message_id: str, body: SendReplyRequest, request: Request, db: Session = Depends(get_db)) -> dict[str, str]:
+    return _gmail_reply(message_id, body, request, db)
+
+
+def _gmail_reply(message_id: str, body: SaveDraftRequest | SendReplyRequest, request: Request, db: Session) -> dict[str, str]:
+    subject = _subject(request)
+    sending = isinstance(body, SendReplyRequest)
+    if not body.body.strip():
+        raise HTTPException(status_code=400, detail="Write a message first.")
     connection = db.get(GmailConnection, subject)
     if not connection or GMAIL_COMPOSE_SCOPE not in connection.scopes.split():
-        raise HTTPException(status_code=403, detail="Authorize Gmail draft access first.")
-    row = db.get(GmailMessage, (subject, message_id))
+        raise HTTPException(status_code=403, detail="Authorize Gmail compose access first.")
+    row = db.get(GmailMessage, (subject, message_id), with_for_update=sending)
     if not row or row.excluded_at or not row.status or not _is_job_related(row.subject, row.sender, known_status=row.status):
         raise HTTPException(status_code=404, detail="This job message is no longer available.")
     if (row.status_override or row.status) not in {"Applied", "No response"}:
@@ -491,6 +510,8 @@ def save_gmail_draft(message_id: str, body: SaveDraftRequest, request: Request, 
         recipient = next((address for _, address in addresses if "@" in address), "")
         if not recipient or recipient.casefold().startswith(("no-reply@", "noreply@", "donotreply@")):
             raise HTTPException(status_code=400, detail="This message has no replyable sender.")
+        if sending and (recipient != body.recipient or connection.email != body.sender):
+            raise HTTPException(status_code=409, detail="Sender or recipient changed. Reopen the conversation.")
         mail = EmailMessage()
         mail["To"] = recipient
         original_subject = _header(payload, "Subject") or row.subject
@@ -502,6 +523,13 @@ def save_gmail_draft(message_id: str, body: SaveDraftRequest, request: Request, 
         mail["References"] = message_header
         mail.set_content(body.body)
         raw = base64.urlsafe_b64encode(mail.as_bytes()).decode("ascii")
+        if sending:
+            result = service.users().messages().send(
+                userId="me", body={"raw": raw, "threadId": row.thread_id}
+            ).execute(num_retries=0)
+            if not result.get("id"):
+                raise HTTPException(status_code=502, detail="Check Gmail Sent before retrying.")
+            return {"message_id": str(result["id"])}
         result = service.users().drafts().create(userId="me", body={"message": {"raw": raw, "threadId": row.thread_id}}).execute()
     except (HttpError, GoogleAuthError, ValueError) as error:
         raise _google_failure(error) from error

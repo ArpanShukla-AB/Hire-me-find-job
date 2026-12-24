@@ -725,7 +725,7 @@ export default function Home() {
             </Card>
           </section>
 
-          <footer className="page-footer"><span>Made for the next step in your career.</span><span><span className="footer-dot" /> {gmailEmail ? "Gmail connected · detected roles shown" : "Demo mode · no account connected"}</span></footer>
+          <footer className="page-footer"><a className="underline" href="/privacy.html">Privacy policy</a><span><span className="footer-dot" /> {gmailEmail ? "Gmail connected · detected roles shown" : "Demo mode · no account connected"}</span></footer>
         </div>
       </main>
 
@@ -797,7 +797,7 @@ export default function Home() {
       <Dialog open={dialog === "gmail"} onOpenChange={(open) => { if (!open) setDialog(null); }}>
         <DialogContent className="app-dialog simple-dialog">
           <DialogHeader><div className="dialog-hero-icon"><Mail size={20} /></div><DialogTitle>{gmailEmail ? "Gmail connected" : "Connect your Gmail"}</DialogTitle><DialogDescription>{gmailEmail ? `Connected as ${gmailEmail}.` : "Continue to Google to choose an account and approve Gmail access. JobPilot never asks for your Gmail password."}</DialogDescription></DialogHeader>
-          <div className="permission-note"><strong>Read-only Gmail access</strong><p>After you connect, JobPilot scans up to the last 60 days for job-search messages and checks for updates when you reopen the dashboard. It fetches an email body only when you open it or request an AI follow-up. Message bodies and résumé contents are not stored.</p><p>When you explicitly consent, JobPilot generates an editable draft for review. Sending requires your confirmation.</p></div>
+          <div className="permission-note"><strong>Read-only Gmail access</strong><p>After you connect, JobPilot scans up to the last 60 days for job-search messages and checks for updates when you reopen the dashboard. It fetches an email body only when you open it or request an AI follow-up. Message bodies and résumé contents are not stored.</p><p>With your consent, Google Gemini processes the selected email and your instructions to draft a reply. Sending requires your confirmation. <a className="underline" href="/privacy.html" target="_blank" rel="noopener">Privacy policy</a></p></div>
           {gmailEmail && <p className="dialog-description">{gmailTracked} relevant messages tracked{gmailLastSync ? ` · last synced ${new Date(gmailLastSync).toLocaleString()}` : " · not synced yet"}.</p>}
           {gmailError && <div className="integration-error" role="alert">{gmailError}</div>}
           {gmailNotice && <div className="integration-success" role="status">{gmailNotice}</div>}

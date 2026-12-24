@@ -23,7 +23,7 @@ The intended normal workflow needs no manual application feeding: after the user
 - [ ] Run incremental sync in a background worker.
 - [x] Classify likely application messages into deduplicated, persistent company/role/status records without manual feeding.
 - [x] Add user correction and exclusion controls for Gmail-derived messages.
-- [x] Add permission-gated, editable AI drafts for selected conversations without sending.
+- [x] Add permission-gated, editable Gemini drafts for selected conversations (backend `GEMINI_API_KEY`) without sending.
 - [x] Add separately authorized Gmail Drafts creation for reviewed follow-ups.
 - [ ] Add supported, user-authorized job-portal status connectors with source and last-checked details.
 - [ ] Add opt-in WhatsApp tracking and reminders through signed n8n workflows.

@@ -18,7 +18,8 @@ class Settings(BaseSettings):
     google_client_secret: Optional[SecretStr] = None
     google_redirect_uri: Optional[str] = None
     frontend_app_url: str = "http://localhost:3000"
-    openai_api_key: Optional[SecretStr] = None
+    gemini_api_key: Optional[SecretStr] = None
+    gemini_model: str = "gemini-3.1-flash-lite"
     stripe_secret_key: Optional[SecretStr] = None
     stripe_webhook_secret: Optional[SecretStr] = None
     razorpay_key_id: Optional[str] = None

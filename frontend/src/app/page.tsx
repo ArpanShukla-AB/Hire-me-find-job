@@ -110,7 +110,7 @@ type GmailMessageSummary = {
 
 type GmailMessageDetail = GmailMessageSummary & { body: string };
 
-const apiBaseUrl = (process.env.NEXT_PUBLIC_API_BASE_URL || "http://localhost:8000").replace(/\/$/, "");
+const apiBaseUrl = process.env.NODE_ENV === "production" ? "" : (process.env.NEXT_PUBLIC_API_BASE_URL || "http://localhost:8000").replace(/\/$/, "");
 
 const gmailCallbackMessages: Record<string, string> = {
   denied: "Google access was not granted. You can try again whenever you’re ready.",

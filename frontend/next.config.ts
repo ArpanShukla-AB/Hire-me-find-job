@@ -1,7 +1,11 @@
 import type { NextConfig } from "next";
 
 const nextConfig: NextConfig = {
-  /* config options here */
+  async rewrites() {
+    return process.env.NODE_ENV === "production"
+      ? [{ source: "/api/v1/:path*", destination: "https://hire-me-find-job-backend.vercel.app/api/v1/:path*" }]
+      : [];
+  },
   cacheComponents: true,
   partialPrefetching: true,
   turbopack: {

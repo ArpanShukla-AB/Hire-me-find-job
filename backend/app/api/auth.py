@@ -64,7 +64,14 @@ def _google_configured() -> bool:
     )
 
 
-def _flow(state: Optional[str] = None, draft: bool = False) -> Flow:
+def _custom_origin(request: Request) -> Optional[str]:
+    # Only select a fixed, registered origin. Never reflect a user-provided URL.
+    if request.query_params.get("jobpilot_site") == "com":
+        return "https://jobpilotab.com"
+    return None
+
+
+def _flow(request: Request, state: Optional[str] = None, draft: bool = False) -> Flow:
     if not _google_configured():
         raise HTTPException(
             status_code=503,
@@ -76,13 +83,15 @@ def _flow(state: Optional[str] = None, draft: bool = False) -> Flow:
             detail="Gmail token encryption is not configured. Set a high-entropy APP_SECRET_KEY in the backend environment.",
         )
     assert settings.google_client_id and settings.google_client_secret and settings.google_redirect_uri
+    origin = _custom_origin(request)
+    redirect_uri = f"{origin}/api/v1/auth/google/callback" if origin else settings.google_redirect_uri
     client_config = {
         "web": {
             "client_id": settings.google_client_id,
             "client_secret": settings.google_client_secret.get_secret_value(),
             "auth_uri": "https://accounts.google.com/o/oauth2/auth",
             "token_uri": "https://oauth2.googleapis.com/token",
-            "redirect_uris": [settings.google_redirect_uri],
+            "redirect_uris": [redirect_uri],
         }
     }
     flow = Flow.from_client_config(
@@ -91,7 +100,7 @@ def _flow(state: Optional[str] = None, draft: bool = False) -> Flow:
         state=state,
         autogenerate_code_verifier=True,
     )
-    flow.redirect_uri = settings.google_redirect_uri
+    flow.redirect_uri = redirect_uri
     return flow
 
 
@@ -110,10 +119,10 @@ def _clear_state_cookie(response: Response) -> None:
         )
 
 
-def _frontend_result(result: str) -> Response:
+def _frontend_result(request: Request, result: str) -> Response:
     response = Response(
         status_code=303,
-        headers={"Location": f"{settings.frontend_app_url.rstrip('/')}?{urlencode({'gmail': result})}"},
+        headers={"Location": f"{_custom_origin(request) or settings.frontend_app_url.rstrip('/')}?{urlencode({'gmail': result})}"},
     )
     _clear_state_cookie(response)
     return response
@@ -128,11 +137,12 @@ def _session_subject(request: Request) -> Optional[str]:
 
 @router.get("/connect", response_model=ConnectStartResponse)
 def start_google_oauth(
+    request: Request,
     response: Response,
     db: Session = Depends(get_db),
 ) -> ConnectStartResponse:
     state = secrets.token_urlsafe(32)
-    flow = _flow(state)
+    flow = _flow(request, state)
     try:
         db.execute(select(GmailConnection.google_subject).limit(1))
     except SQLAlchemyError as error:
@@ -176,7 +186,7 @@ def start_draft_permission(request: Request, response: Response, body: DraftPerm
     if not subject or not db.get(GmailConnection, subject):
         raise HTTPException(status_code=401, detail="Connect Gmail first.")
     state = secrets.token_urlsafe(32)
-    flow = _flow(state, draft=True)
+    flow = _flow(request, state, draft=True)
     authorization_url, _ = flow.authorization_url(access_type="offline", include_granted_scopes="true", prompt="consent")
     options = dict(max_age=OAUTH_STATE_MAX_AGE, path=f"{settings.api_prefix}/auth/google/callback",
                    secure=_secure_cookie(), httponly=True, samesite="lax")
@@ -198,20 +208,20 @@ def google_oauth_callback(
     saved_state = request.cookies.get(OAUTH_STATE_COOKIE)
     saved_verifier = request.cookies.get(OAUTH_VERIFIER_COOKIE)
     if not state or not saved_state or not hmac.compare_digest(state, saved_state):
-        return _frontend_result("state_error")
+        return _frontend_result(request, "state_error")
     if error:
-        return _frontend_result("denied")
+        return _frontend_result(request, "denied")
     if not code or not saved_verifier:
-        return _frontend_result("connect_error")
+        return _frontend_result(request, "connect_error")
 
     try:
         draft = request.cookies.get(OAUTH_PURPOSE_COOKIE) == "draft"
-        flow = _flow(state, draft=draft)
+        flow = _flow(request, state, draft=draft)
         flow.code_verifier = saved_verifier
         flow.fetch_token(code=code)
         credential = flow.credentials
         if not credential.id_token:
-            return _frontend_result("identity_error")
+            return _frontend_result(request, "identity_error")
         claims = id_token.verify_oauth2_token(
             credential.id_token,
             GoogleRequest(),
@@ -220,19 +230,19 @@ def google_oauth_callback(
         google_subject = claims.get("sub")
         email = claims.get("email")
         if not isinstance(google_subject, str) or not isinstance(email, str) or claims.get("email_verified") is not True:
-            return _frontend_result("identity_error")
+            return _frontend_result(request, "identity_error")
 
         if draft and (_session_subject(request) != google_subject or GMAIL_COMPOSE_SCOPE not in (credential.granted_scopes or [])):
-            return _frontend_result("draft_permission_denied")
+            return _frontend_result(request, "draft_permission_denied")
         connection = db.get(GmailConnection, google_subject)
         refresh_token = credential.refresh_token
         if draft and not refresh_token:
-            return _frontend_result("reauthorize")
+            return _frontend_result(request, "reauthorize")
         if not refresh_token and connection is None:
-            return _frontend_result("reauthorize")
+            return _frontend_result(request, "reauthorize")
         if connection is None:
             if not refresh_token:
-                return _frontend_result("reauthorize")
+                return _frontend_result(request, "reauthorize")
             connection = GmailConnection(
                 google_subject=google_subject,
                 email=email,
@@ -247,7 +257,7 @@ def google_oauth_callback(
             connection.scopes = " ".join(credential.granted_scopes or credential.scopes or GOOGLE_SCOPES)
         db.commit()
 
-        result = _frontend_result("draft_enabled" if draft else "connected")
+        result = _frontend_result(request, "draft_enabled" if draft else "connected")
         result.set_cookie(
             SESSION_COOKIE,
             create_session_token(google_subject),
@@ -260,15 +270,15 @@ def google_oauth_callback(
         return result
     except HTTPException:
         db.rollback()
-        return _frontend_result("connect_error")
+        return _frontend_result(request, "connect_error")
     except SQLAlchemyError:
         db.rollback()
         logger.exception("Could not persist a Gmail connection")
-        return _frontend_result("storage_error")
+        return _frontend_result(request, "storage_error")
     except Exception:
         db.rollback()
         logger.exception("Google OAuth callback failed")
-        return _frontend_result("connect_error")
+        return _frontend_result(request, "connect_error")
 
 
 @router.get("/status", response_model=GmailStatusResponse)
